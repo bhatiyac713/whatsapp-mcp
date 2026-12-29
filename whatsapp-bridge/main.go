@@ -115,6 +115,10 @@ func NewMessageStore() (*MessageStore, error) {
 		db.Close()
 		return nil, fmt.Errorf("failed to create tables: %v", err)
 	}
+	if err := migrateUnread(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to add unread state: %v", err)
+	}
 
 	return &MessageStore{db: db}, nil
 }
@@ -127,7 +131,9 @@ func (store *MessageStore) Close() error {
 // Store a chat in the database
 func (store *MessageStore) StoreChat(jid, name string, lastMessageTime time.Time) error {
 	_, err := store.db.Exec(
-		"INSERT OR REPLACE INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)",
+		// Not INSERT OR REPLACE: that would reset the chat's unread state.
+		`INSERT INTO chats (jid, name, last_message_time) VALUES (?, ?, ?)
+		ON CONFLICT (jid) DO UPDATE SET name = excluded.name, last_message_time = excluded.last_message_time`,
 		jid, name, lastMessageTime,
 	)
 	return err
@@ -441,13 +447,15 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	sender := msg.Info.Sender.User
 
 	// Get appropriate chat name (pass nil for conversation since we don't have one for regular messages)
-	name := GetChatName(client, messageStore, msg.Info.Chat, chatJID, nil, sender, logger)
+	name := GetChatName(client, messageStore, msg.Info.Chat, chatJID, nil, logger)
 
 	// Update chat in database with the message timestamp (keeps last message time updated)
 	err := messageStore.StoreChat(chatJID, name, msg.Info.Timestamp)
 	if err != nil {
 		logger.Warnf("Failed to store chat: %v", err)
 	}
+
+	trackMessage(client, messageStore, msg, logger)
 
 	// Extract text content
 	content := extractTextContent(msg.Message)
@@ -975,6 +983,12 @@ func main() {
 			// Process history sync events
 			handleHistorySync(client, messageStore, v, logger)
 
+		case *events.Receipt:
+			handleReceipt(client, messageStore, v, logger)
+
+		case *events.MarkChatAsRead:
+			handleMarkChatAsRead(client, messageStore, v, logger)
+
 		case *events.MediaRetry:
 			deliverMediaRetry(v)
 
@@ -1065,7 +1079,7 @@ func main() {
 }
 
 // GetChatName determines the appropriate name for a chat based on JID and other info
-func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types.JID, chatJID string, conversation interface{}, sender string, logger waLog.Logger) string {
+func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types.JID, chatJID string, conversation interface{}, logger waLog.Logger) string {
 	// First, check if chat already exists in database with a name
 	var existingName string
 	err := messageStore.db.QueryRow("SELECT name FROM chats WHERE jid = ?", chatJID).Scan(&existingName)
@@ -1133,11 +1147,9 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 		contact, err := client.Store.Contacts.GetContact(context.Background(), jid)
 		if err == nil && contact.FullName != "" {
 			name = contact.FullName
-		} else if sender != "" {
-			// Fallback to sender
-			name = sender
 		} else {
-			// Last fallback to JID
+			// Fall back to the chat's own ID. Not the sender: in a direct chat that can be us.
+			// The MCP server replaces this placeholder when it knows a name.
 			name = jid.User
 		}
 
@@ -1168,7 +1180,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 		}
 
 		// Get appropriate chat name by passing the history sync conversation directly
-		name := GetChatName(client, messageStore, jid, chatJID, conversation, "", logger)
+		name := GetChatName(client, messageStore, jid, chatJID, conversation, logger)
 
 		// Process messages
 		messages := conversation.Messages
@@ -1188,6 +1200,9 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 			}
 
 			messageStore.StoreChat(chatJID, name, timestamp)
+			if err := trackHistory(messageStore, historySync.Data.GetSyncType(), chatJID, conversation, timestamp); err != nil {
+				logger.Warnf("%v", err)
+			}
 
 			// Store messages
 			for _, msg := range messages {

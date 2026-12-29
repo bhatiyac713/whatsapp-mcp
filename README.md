@@ -119,6 +119,8 @@ This application consists of two main components:
 - All message history is stored in a SQLite database within the `whatsapp-bridge/store/` directory
 - The database maintains tables for chats and messages
 - Messages are indexed for efficient searching and retrieval
+- Names come from the bridge's contact store (`whatsapp.db`): the saved contact name first, then the profile name. If neither is known, the sender's ID is shown
+- Unread counts follow what you read on your other devices. When you upgrade a bridge that is already paired, they start at 0: a chat that was unread at that moment is counted correctly once you open it
 
 ## Usage
 
@@ -130,7 +132,7 @@ Claude can access the following tools to interact with WhatsApp:
 
 - **search_contacts**: Search for contacts by name or phone number
 - **list_messages**: Retrieve messages with optional filters and context
-- **list_chats**: List available chats with metadata
+- **list_chats**: List available chats with metadata, including `unread_count` and `marked_unread`
 - **get_chat**: Get information about a specific chat
 - **get_direct_chat_by_contact**: Find a direct chat with a specific contact
 - **get_contact_chats**: List all chats involving a specific contact

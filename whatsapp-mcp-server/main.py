@@ -95,6 +95,12 @@ def list_chats(
     sort_by: str = "last_active"
 ) -> List[Dict[str, Any]]:
     """Get WhatsApp chats matching specified criteria.
+
+    Each chat has unread_count, the messages received since the chat was last read on any device
+    (0 when it is read), and marked_unread, true when the user chose "Mark as unread" in the app.
+    An unread chat has unread_count > 0 or marked_unread. Muted and archived chats are counted like
+    any other, although the app's own badge can leave them out. Status updates and channels always
+    have 0. last_sender_name is "Me", the sender's name, or their ID when no name is known.
     
     Args:
         query: Optional search term to filter chats by name or JID
